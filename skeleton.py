@@ -7,6 +7,19 @@ from dataclasses import dataclass, field, asdict
 from datetime import date, datetime
 from typing import Optional, List, Dict
 
+def ask_bool(prompt: str, default: bool = False) -> bool:
+    while True:
+        raw = input(f"{prompt} (y/n) [{'y' if default else 'n'}]: ").lower().strip()
+
+        if raw == "":
+            return default
+        if raw in ["y", "yes"]:
+            return True
+        if raw in ["n", "no"]:
+            return False
+
+        print("请输入 y 或 n")
+
 # ===== Global config =====
 PROJECTS_Init_Date = date(2026, 2, 27)
 
@@ -56,17 +69,20 @@ class ApplyStatus:
     last_update: Optional[date] = field(default_factory=lambda: PROJECTS_Init_Date) 
     need_follow_up: bool = False
 
-    def update(self, new_status: str) -> None:
+    def update(self, new_status: str, interview_d: Optional[date]) -> None:
         """更新状态 + 自动写 last_update；必要时自动填关键日期"""
         today = date.today()
         self.current_status = new_status
         self.last_update = today
 
+        if(new_status == "准备面试"):
+            if (interview_d == None):
+                print("录入失败，面试时间未提供，格式为 update(“准备面试”, “面试时间”)")
+            self.interview_date = interview_d
+
         # 可选：自动填日期（非常实用）
         if new_status == "已投递" and self.apply_date is None:
             self.apply_date = today
-        if new_status == "准备面试" and self.interview_date is None:
-            self.interview_date = today
 
 # ===== 三级Class：技能匹配 =====
 @dataclass
@@ -167,46 +183,67 @@ class Company:
         job.company_id = self.company_id
         job.company_name = self.name
 
-    def add_job(self, job: Job) -> str:
-        self._attach_company(job)
-
-        existing = {j.job_id: j for j in self.jobs}
-        if job.job_id in existing:
-            old = existing[job.job_id]
-            self._show_duplicate(old, job)
-            print("（未添加/未合并）如果要合并请用 add_job_merge；要覆盖请用 add_job_overwrite")
-            # 这里也算一次检查
-            self.last_check_date = date.today()
-            return job.job_id
-
-        self.jobs.append(job)
-        self.last_check_date = date.today()
-        return job.job_id
-
     def add_job_merge(self, job: Job) -> str:
+        """
+        合并新增岗位到已有岗位：
+        - 如果 job_id 已存在：将新岗位中的补充信息合并到旧岗位
+        - 如果 job_id 不存在：直接新增
+        返回岗位的 job_id
+        """
         self._attach_company(job)
 
         existing = {j.job_id: j for j in self.jobs}
-        if job.job_id in existing:
-            old = existing[job.job_id]
-            self._show_duplicate(old, job)
-            print("→ 执行合并：notes/link/track/starred 补全到 OLD")
+        old = existing.get(job.job_id)
 
-            for n in job.notes:
-                if n not in old.notes:
-                    old.notes.append(n)
-            if job.link and not old.link:
-                old.link = job.link
-            if job.track and not old.track:
-                old.track = job.track
-            old.starred = old.starred or job.starred  # ⭐ 合并标星
-
+        if old is None:
+            self.jobs.append(job)
             self.last_check_date = date.today()
             return job.job_id
 
-        self.jobs.append(job)
+        self._show_duplicate(old, job)
+        print("→ 执行合并：把新岗位中的补充信息合并到已有岗位")
+
+        for n in job.notes:
+            if n not in old.notes:
+                old.notes.append(n)
+
+        if job.link and not old.link:
+            old.link = job.link
+        if job.track and not old.track:
+            old.track = job.track
+
+        old.starred = old.starred or job.starred
         self.last_check_date = date.today()
         return job.job_id
+
+    def add_job(self, job: Job) -> str:
+        """
+        新增岗位：
+        - 如果 job_id 不重复：直接添加
+        - 如果 job_id 重复：展示重复内容，并询问是否执行“合并”
+        返回岗位的 job_id
+        """
+        self._attach_company(job)
+
+        existing = {j.job_id: j for j in self.jobs}
+        old = existing.get(job.job_id)
+
+        if old is None:
+            self.jobs.append(job)
+            self.last_check_date = date.today()
+            return job.job_id
+
+        self._show_duplicate(old, job)
+        print("发现重复岗位：当前不会直接新增。")
+        ans = ask_bool("是否将新信息合并到已有岗位？(y/n)")
+
+        if ans:
+            return self.add_job_merge(job)
+
+        print("已取消合并，原岗位保持不变。")
+        self.last_check_date = date.today()
+        return job.job_id
+
 
     def delete_job_by_index(self, idx: int, confirm: bool = True) -> bool:
         """
